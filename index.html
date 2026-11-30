@@ -1165,11 +1165,11 @@ function buildIdatScript(gse,arr,n,regions,aggFunc,betaLevel) {
   p('  } else {');
   p('    stop("NBeads not available — IDAT files were loaded without extended=TRUE (older array format)")');
   p('  }');
-  p('  bc_full <<- bc  # save to outer scope for per-cell masking after getBeta()');
   p('  fn_in_bc <- intersect(featureNames(grSet), rownames(bc))');
   p('  sn_in_bc <- intersect(sampleNames(grSet), colnames(bc))');
   p('  if (length(fn_in_bc) == 0 || length(sn_in_bc) == 0)');
   p('    stop("NBeads matrix has no probes/samples in common with grSet")');
+  p('  bc_full <<- bc  # validation passed — save for per-cell masking after getBeta()');
   p('  bc_sub <- bc[fn_in_bc, sn_in_bc, drop = FALSE]');
   p('  bc_fail_frac <- rowMeans(bc_sub < 3, na.rm = TRUE)');
   p('  bc_keep_names <- fn_in_bc[bc_fail_frac < probe_fail_max]');
@@ -1276,6 +1276,16 @@ function buildIdatScript(gse,arr,n,regions,aggFunc,betaLevel) {
   p('# All are set to NA; na.rm=TRUE in gene aggregation then excludes them.');
   p('');
   p('# ── (1 & 2) Detection p-value cell masking ─────────────────────────────');
+  p('# Duplicate-identifier guard: match() silently picks the first occurrence,');
+  p('# so duplicates in either matrix would select the wrong row or column.');
+  p('if (anyDuplicated(rownames(beta_mat)))');
+  p('  stop("beta_mat has duplicate probe IDs — resolve duplicates before proceeding")');
+  p('if (anyDuplicated(colnames(beta_mat)))');
+  p('  stop("beta_mat has duplicate sample IDs — resolve duplicates before proceeding")');
+  p('if (anyDuplicated(rownames(detP)))');
+  p('  warning("detP has duplicate probe IDs — match() will use the first occurrence only")');
+  p('if (anyDuplicated(colnames(detP)))');
+  p('  warning("detP has duplicate sample IDs — match() will use the first occurrence only")');
   p('# Defensive alignment: build an NA-initialised matrix first, then fill only');
   p('# positions where both probe and sample IDs are found in detP. Any mismatch');
   p('# triggers a warning rather than silently propagating an NA subscript index.');
@@ -1303,6 +1313,10 @@ function buildIdatScript(gse,arr,n,regions,aggFunc,betaLevel) {
   p('');
   p('# ── (3) Bead count cell masking ─────────────────────────────────────────');
   p('if (!is.null(bc_full)) {');
+  p('  if (anyDuplicated(rownames(bc_full)))');
+  p('    warning("bc_full has duplicate probe IDs — match() will use the first occurrence only")');
+  p('  if (anyDuplicated(colnames(bc_full)))');
+  p('    warning("bc_full has duplicate sample IDs — match() will use the first occurrence only")');
   p('  row_in_bc <- rownames(beta_mat) %in% rownames(bc_full)');
   p('  col_in_bc <- colnames(beta_mat) %in% colnames(bc_full)');
   p('  bc_cell   <- matrix(NA_real_, nrow = nrow(beta_mat), ncol = ncol(beta_mat),');
@@ -1310,14 +1324,18 @@ function buildIdatScript(gse,arr,n,regions,aggFunc,betaLevel) {
   p('  r_bc <- match(rownames(beta_mat)[row_in_bc], rownames(bc_full))');
   p('  c_bc <- match(colnames(beta_mat)[col_in_bc], colnames(bc_full))');
   p('  bc_cell[row_in_bc, col_in_bc] <- bc_full[r_bc, c_bc, drop = FALSE]');
-  p('  # Mask only where bead count is KNOWN low (<3); probes absent from');
-  p('  # bc_full get NA in bc_cell and are left unmasked (benefit of the doubt).');
-  p('  mask_bc     <- !is.na(bc_cell) & (bc_cell < 3)');
+  p('  # Mask (a) confirmed low bead counts (<3) and (b) missing bead counts (NA).');
+  p('  # An unknown count cannot be verified as reliable — for a scientifically');
+  p('  # trustworthy pipeline the conservative choice is to treat it as failed.');
+  p('  n_bc_low    <- sum(!is.na(bc_cell) & bc_cell < 3)');
+  p('  n_bc_na     <- sum(is.na(bc_cell))');
+  p('  mask_bc     <- is.na(bc_cell) | (bc_cell < 3)');
   p('  n_bc_masked <- sum(mask_bc)');
   p('  beta_mat[mask_bc] <- NA');
-  p('  message("Cell-level bead-count masking: ", n_bc_masked, " values with <3 beads set to NA")');
-  p('  qc_log <- c(qc_log, paste0("  Cell-level bead-count masking: ", n_bc_masked,');
-  p('    " probe\\u00d7sample values with <3 beads set to NA"))');
+  p('  message("Cell-level bead-count masking: ", n_bc_low, " values with <3 beads, ",');
+  p('          n_bc_na, " with no count recorded — all set to NA")');
+  p('  qc_log <- c(qc_log, paste0("  Cell-level bead-count masking: ", n_bc_low,');
+  p('    " probe\\u00d7sample values with <3 beads, ", n_bc_na, " with no count recorded — set to NA"))');
   p('} else {');
   p('  message("Cell-level bead-count masking: skipped (NBeads not available)")');
   p('  qc_log <- c(qc_log, "  Cell-level bead-count masking: skipped (NBeads not available)")');
@@ -1584,6 +1602,9 @@ function buildIdatScript(gse,arr,n,regions,aggFunc,betaLevel) {
     p('}))');
     p('rownames(gene_betas) <- all_genes');
   }
+  p('# Convert NaN → NA: na.rm=TRUE aggregation returns NaN (not NA) when every');
+  p('# probe for a gene has been masked — make this explicit for downstream tools.');
+  p('gene_betas[is.nan(gene_betas)] <- NA');
   p('');
   var annotType = S.annotType || 'entrez';
   if (annotType === 'symbol') {
@@ -2188,6 +2209,9 @@ function buildSigScript(gse,arr,fmt,sigFile,n,regions,aggFunc,betaLevel) {
     p('}))');
     p('rownames(gene_betas) <- all_genes');
   }
+  p('# Convert NaN → NA: na.rm=TRUE aggregation returns NaN (not NA) when every');
+  p('# probe for a gene has been masked — make this explicit for downstream tools.');
+  p('gene_betas[is.nan(gene_betas)] <- NA');
   p('');
   var annotTypeSig = S.annotType || 'entrez';
   if (annotTypeSig === 'symbol') {
@@ -2910,6 +2934,6 @@ function showScript() {
   pointer-events: none;
   z-index: 9999;
   letter-spacing: 0.02em;
-">v16</div>
+">v18</div>
 </body>
 </html>
