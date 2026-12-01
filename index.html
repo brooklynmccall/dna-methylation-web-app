@@ -1169,7 +1169,6 @@ function buildIdatScript(gse,arr,n,regions,aggFunc,betaLevel) {
   p('  sn_in_bc <- intersect(sampleNames(grSet), colnames(bc))');
   p('  if (length(fn_in_bc) == 0 || length(sn_in_bc) == 0)');
   p('    stop("NBeads matrix has no probes/samples in common with grSet")');
-  p('  bc_full <<- bc  # validation passed — save for per-cell masking after getBeta()');
   p('  bc_sub <- bc[fn_in_bc, sn_in_bc, drop = FALSE]');
   p('  bc_fail_frac <- rowMeans(bc_sub < 3, na.rm = TRUE)');
   p('  bc_keep_names <- fn_in_bc[bc_fail_frac < probe_fail_max]');
@@ -1283,9 +1282,9 @@ function buildIdatScript(gse,arr,n,regions,aggFunc,betaLevel) {
   p('if (anyDuplicated(colnames(beta_mat)))');
   p('  stop("beta_mat has duplicate sample IDs — resolve duplicates before proceeding")');
   p('if (anyDuplicated(rownames(detP)))');
-  p('  warning("detP has duplicate probe IDs — match() will use the first occurrence only")');
+  p('  stop("detP has duplicate probe IDs — resolve duplicates before proceeding")');
   p('if (anyDuplicated(colnames(detP)))');
-  p('  warning("detP has duplicate sample IDs — match() will use the first occurrence only")');
+  p('  stop("detP has duplicate sample IDs — resolve duplicates before proceeding")');
   p('# Defensive alignment: build an NA-initialised matrix first, then fill only');
   p('# positions where both probe and sample IDs are found in detP. Any mismatch');
   p('# triggers a warning rather than silently propagating an NA subscript index.');
@@ -1312,18 +1311,32 @@ function buildIdatScript(gse,arr,n,regions,aggFunc,betaLevel) {
   p('  n_no_dp, " with no valid detP — set to NA"))');
   p('');
   p('# ── (3) Bead count cell masking ─────────────────────────────────────────');
-  p('if (!is.null(bc_full)) {');
-  p('  if (anyDuplicated(rownames(bc_full)))');
-  p('    warning("bc_full has duplicate probe IDs — match() will use the first occurrence only")');
-  p('  if (anyDuplicated(colnames(bc_full)))');
-  p('    warning("bc_full has duplicate sample IDs — match() will use the first occurrence only")');
-  p('  row_in_bc <- rownames(beta_mat) %in% rownames(bc_full)');
-  p('  col_in_bc <- colnames(beta_mat) %in% colnames(bc_full)');
+  p('if (exists("bc", inherits = FALSE) && !is.null(bc)) {');
+  p('  if (anyDuplicated(rownames(bc)))');
+  p('    stop("bead-count matrix has duplicate probe IDs — resolve duplicates before proceeding")');
+  p('  if (anyDuplicated(colnames(bc)))');
+  p('    stop("bead-count matrix has duplicate sample IDs — resolve duplicates before proceeding")');
+  p('  # ── Coverage threshold ───────────────────────────────────────────────────');
+  p('  # Require that ≥95% of probes and samples in beta_mat appear in bc.');
+  p('  # A lower match rate almost always signals a manifest or array-type mismatch');
+  p('  # that would silently over-mask the data.');
+  p('  probe_cov  <- mean(rownames(beta_mat) %in% rownames(bc))');
+  p('  sample_cov <- mean(colnames(beta_mat) %in% colnames(bc))');
+  p('  if (probe_cov < 0.95)');
+  p('    stop("Only ", round(probe_cov * 100, 1), "% of probes in beta_mat found in bead-count matrix',
+    ' (threshold: 95%) — check manifest version or array type")');
+  p('  if (sample_cov < 0.95)');
+  p('    stop("Only ", round(sample_cov * 100, 1), "% of samples in beta_mat found in bead-count matrix',
+    ' (threshold: 95%) — check that the same samples appear in both")');
+  p('  message("Bead-count matrix coverage: ", round(probe_cov * 100, 1), "% probes, ",');
+  p('          round(sample_cov * 100, 1), "% samples — OK")');
+  p('  row_in_bc <- rownames(beta_mat) %in% rownames(bc)');
+  p('  col_in_bc <- colnames(beta_mat) %in% colnames(bc)');
   p('  bc_cell   <- matrix(NA_real_, nrow = nrow(beta_mat), ncol = ncol(beta_mat),');
   p('                      dimnames = list(rownames(beta_mat), colnames(beta_mat)))');
-  p('  r_bc <- match(rownames(beta_mat)[row_in_bc], rownames(bc_full))');
-  p('  c_bc <- match(colnames(beta_mat)[col_in_bc], colnames(bc_full))');
-  p('  bc_cell[row_in_bc, col_in_bc] <- bc_full[r_bc, c_bc, drop = FALSE]');
+  p('  r_bc <- match(rownames(beta_mat)[row_in_bc], rownames(bc))');
+  p('  c_bc <- match(colnames(beta_mat)[col_in_bc], colnames(bc))');
+  p('  bc_cell[row_in_bc, col_in_bc] <- bc[r_bc, c_bc, drop = FALSE]');
   p('  # Mask (a) confirmed low bead counts (<3) and (b) missing bead counts (NA).');
   p('  # An unknown count cannot be verified as reliable — for a scientifically');
   p('  # trustworthy pipeline the conservative choice is to treat it as failed.');
@@ -1336,6 +1349,7 @@ function buildIdatScript(gse,arr,n,regions,aggFunc,betaLevel) {
   p('          n_bc_na, " with no count recorded — all set to NA")');
   p('  qc_log <- c(qc_log, paste0("  Cell-level bead-count masking: ", n_bc_low,');
   p('    " probe\\u00d7sample values with <3 beads, ", n_bc_na, " with no count recorded — set to NA"))');
+  p('  bc_full <<- bc  # entire filtering operation succeeded — save for downstream reference');
   p('} else {');
   p('  message("Cell-level bead-count masking: skipped (NBeads not available)")');
   p('  qc_log <- c(qc_log, "  Cell-level bead-count masking: skipped (NBeads not available)")');
@@ -1492,8 +1506,10 @@ function buildIdatScript(gse,arr,n,regions,aggFunc,betaLevel) {
   p('  "  Chen YA et al. (2013) Epigenetics 8:203 — 450K cross-reactive probes",');
   p('  "  Pidsley R et al. (2016) Genome Biol 17:208 — EPIC cross-reactive probes")');
   p('qc_report_path <- file.path(output_dir, paste0(gse_id, "_qc_report.txt"))');
-  p('writeLines(qc_log, qc_report_path)');
-  p('message("QC report written: ", basename(qc_report_path))');
+  if (betaLevel === 'probe') {
+    p('writeLines(qc_log, qc_report_path)');
+    p('message("QC report written: ", basename(qc_report_path))');
+  }
   p('');
   p('# ── 10. Write series & sample metadata ────────────────────────────────────');
   p('message("Writing metadata files to: ", output_dir)');
@@ -1605,6 +1621,29 @@ function buildIdatScript(gse,arr,n,regions,aggFunc,betaLevel) {
   p('# Convert NaN → NA: na.rm=TRUE aggregation returns NaN (not NA) when every');
   p('# probe for a gene has been masked — make this explicit for downstream tools.');
   p('gene_betas[is.nan(gene_betas)] <- NA');
+  p('');
+  p('# ── Gene-level QC: valid CpG coverage ──────────────────────────────────');
+  p('# For each gene, find the minimum number of non-NA probes across all samples.');
+  p('# A gene whose worst-case sample has <3 valid CpGs has a weakly supported score.');
+  p('cpg_valid_min <- sapply(all_genes, function(g) {');
+  p('  probes <- probe_gene_pairs$probe[probe_gene_pairs$gene == g]');
+  p('  probes <- probes[probes %in% rownames(beta_region)]');
+  p('  if (length(probes) == 0L) return(0L)');
+  p('  min(colSums(!is.na(beta_region[probes, , drop = FALSE])))');
+  p('})');
+  p('low_cpg_genes <- sort(all_genes[cpg_valid_min < 3])');
+  p('qc_log <- c(qc_log, "",');
+  p('  "--- Gene-level aggregation ---",');
+  p('  paste0("  Genes aggregated:                             ", length(all_genes)),');
+  p('  paste0("  Genes with <3 valid CpGs in any sample:       ", length(low_cpg_genes)))');
+  p('if (length(low_cpg_genes) > 0) {');
+  p('  qc_log <- c(qc_log,');
+  p('    "  Warning: the following genes had <3 valid CpGs in at least one sample",');
+  p('    "  and their aggregate scores may be unreliable:",');
+  p('    paste0("    ", paste(low_cpg_genes, collapse = ", ")))');
+  p('}');
+  p('writeLines(qc_log, qc_report_path)');
+  p('message("QC report written: ", basename(qc_report_path))');
   p('');
   var annotType = S.annotType || 'entrez';
   if (annotType === 'symbol') {
@@ -1849,6 +1888,12 @@ function buildSigScript(gse,arr,fmt,sigFile,n,regions,aggFunc,betaLevel) {
     p('        " mean=", round(mean(beta_mat, na.rm=TRUE), 3),');
     p('        " max=", round(max(beta_mat, na.rm=TRUE), 3))');
     p('');
+    p('# ── Duplicate ID guards ──────────────────────────────────────────────────');
+    p('if (anyDuplicated(rownames(beta_mat)))');
+    p('  stop("beta_mat has duplicate probe IDs — resolve duplicates before proceeding")');
+    p('if (anyDuplicated(colnames(beta_mat)))');
+    p('  stop("beta_mat has duplicate sample IDs — resolve duplicates before proceeding")');
+    p('');
     p('# Initialise QC log — this becomes the _qc_report.txt output');
     p('qc_log <- c(');
     p('  paste0(rep("=", 70), collapse = ""),');
@@ -1869,6 +1914,8 @@ function buildSigScript(gse,arr,fmt,sigFile,n,regions,aggFunc,betaLevel) {
     p('# ── 6. Detection p-value filter ──────────────────────────────────────────');
     p('if (!is.null(detP_mat) && ncol(detP_mat) == ncol(beta_mat)) {');
     p('  message("Applying detection p-value filter (threshold = ", detect_p_thresh, ")...")');
+    p('  if (anyDuplicated(colnames(detP_mat)))');
+    p('    stop("detP_mat has duplicate sample IDs — resolve duplicates before proceeding")');
     p('  detP_num <- suppressWarnings(apply(detP_mat, 2, as.numeric))');
     p('  rownames(detP_num) <- probe_ids');
     p('  n_before_detp <- nrow(beta_mat)');
@@ -2100,8 +2147,10 @@ function buildSigScript(gse,arr,fmt,sigFile,n,regions,aggFunc,betaLevel) {
   p('  "  Chen YA et al. (2013) Epigenetics 8:203 — 450K cross-reactive probes",');
   p('  "  Pidsley R et al. (2016) Genome Biol 17:208 — EPIC cross-reactive probes")');
   p('qc_report_path <- file.path(output_dir, paste0(gse_id, "_qc_report.txt"))');
-  p('writeLines(qc_log, qc_report_path)');
-  p('message("QC report written: ", basename(qc_report_path))');
+  if (betaLevel === 'probe') {
+    p('writeLines(qc_log, qc_report_path)');
+    p('message("QC report written: ", basename(qc_report_path))');
+  }
   p('');
   p('# ── 8. Write metadata files ────────────────────────────────────────────');
   p('message("Writing metadata files to: ", output_dir)');
@@ -2212,6 +2261,29 @@ function buildSigScript(gse,arr,fmt,sigFile,n,regions,aggFunc,betaLevel) {
   p('# Convert NaN → NA: na.rm=TRUE aggregation returns NaN (not NA) when every');
   p('# probe for a gene has been masked — make this explicit for downstream tools.');
   p('gene_betas[is.nan(gene_betas)] <- NA');
+  p('');
+  p('# ── Gene-level QC: valid CpG coverage ──────────────────────────────────');
+  p('# For each gene, find the minimum number of non-NA probes across all samples.');
+  p('# A gene whose worst-case sample has <3 valid CpGs has a weakly supported score.');
+  p('cpg_valid_min <- sapply(all_genes, function(g) {');
+  p('  probes <- probe_gene_pairs$probe[probe_gene_pairs$gene == g]');
+  p('  probes <- probes[probes %in% rownames(beta_region)]');
+  p('  if (length(probes) == 0L) return(0L)');
+  p('  min(colSums(!is.na(beta_region[probes, , drop = FALSE])))');
+  p('})');
+  p('low_cpg_genes <- sort(all_genes[cpg_valid_min < 3])');
+  p('qc_log <- c(qc_log, "",');
+  p('  "--- Gene-level aggregation ---",');
+  p('  paste0("  Genes aggregated:                             ", length(all_genes)),');
+  p('  paste0("  Genes with <3 valid CpGs in any sample:       ", length(low_cpg_genes)))');
+  p('if (length(low_cpg_genes) > 0) {');
+  p('  qc_log <- c(qc_log,');
+  p('    "  Warning: the following genes had <3 valid CpGs in at least one sample",');
+  p('    "  and their aggregate scores may be unreliable:",');
+  p('    paste0("    ", paste(low_cpg_genes, collapse = ", ")))');
+  p('}');
+  p('writeLines(qc_log, qc_report_path)');
+  p('message("QC report written: ", basename(qc_report_path))');
   p('');
   var annotTypeSig = S.annotType || 'entrez';
   if (annotTypeSig === 'symbol') {
@@ -2934,6 +3006,6 @@ function showScript() {
   pointer-events: none;
   z-index: 9999;
   letter-spacing: 0.02em;
-">v18</div>
+">v22</div>
 </body>
 </html>
