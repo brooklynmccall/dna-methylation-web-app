@@ -1054,7 +1054,7 @@ function buildIdatScript(gse,arr,n,regions,aggFunc,betaLevel) {
   p('  paste0("  Initial samples (", length(sample_names_all), "):"),');
   p('  paste0("    ", sample_names_all))');
   p('qc_log <- c(qc_log, "")');
-  p('sample_fail_rate <- colMeans(detP > detect_p_thresh)');
+  p('sample_fail_rate <- colMeans(is.na(detP) | detP > detect_p_thresh)');
   p('');
   p('# Samples with >5% probes failing detection p-value: remove');
   p('bad_samples <- names(sample_fail_rate)[sample_fail_rate > sample_fail_max]');
@@ -1126,7 +1126,7 @@ function buildIdatScript(gse,arr,n,regions,aggFunc,betaLevel) {
   p('dp <- detP[match(featureNames(grSet), rownames(detP)),');
   p('           match(sampleNames(grSet), colnames(detP)), drop = FALSE]');
   p('fail_frac <- rowMeans(is.na(dp) | dp > detect_p_thresh)');
-  p('keep      <- fail_frac < probe_fail_max');
+  p('keep      <- fail_frac <= probe_fail_max');
   p('message("Keeping ", sum(keep), " / ", length(keep), " probes after p-value filter")');
   p('grSet <- grSet[keep, ]');
   p('');
@@ -1172,7 +1172,7 @@ function buildIdatScript(gse,arr,n,regions,aggFunc,betaLevel) {
   p('    stop("NBeads matrix has no probes/samples in common with grSet")');
   p('  bc_sub <- bc[fn_in_bc, sn_in_bc, drop = FALSE]');
   p('  bc_fail_frac <- rowMeans(bc_sub < 3, na.rm = TRUE)');
-  p('  bc_keep_names <- fn_in_bc[bc_fail_frac < probe_fail_max]');
+  p('  bc_keep_names <- fn_in_bc[bc_fail_frac <= probe_fail_max]');
   p('  # Keep all probes not covered by NBeads; only filter those that were tested');
   p('  all_fn <- featureNames(grSet)');
   p('  bc_keep <- all_fn %in% bc_keep_names | !all_fn %in% fn_in_bc');
@@ -1319,19 +1319,19 @@ function buildIdatScript(gse,arr,n,regions,aggFunc,betaLevel) {
   p('  if (anyDuplicated(colnames(bc)))');
   p('    stop("bead-count matrix has duplicate sample IDs — resolve duplicates before proceeding")');
   p('  # ── Coverage threshold ───────────────────────────────────────────────────');
-  p('  # Require that ≥95% of probes and samples in beta_mat appear in bc with');
-  p('  # at least one non-NA bead count. Rows/columns that are entirely NA are');
-  p('  # excluded from "valid" coverage so a sparse bc does not falsely pass.');
-  p('  bc_valid_probes  <- rownames(bc)[rowSums(!is.na(bc)) > 0L]');
-  p('  bc_valid_samples <- colnames(bc)[colSums(!is.na(bc)) > 0L]');
-  p('  probe_cov  <- mean(rownames(beta_mat) %in% bc_valid_probes)');
-  p('  sample_cov <- mean(colnames(beta_mat) %in% bc_valid_samples)');
-  p('  if (probe_cov < 0.95)');
-  p('    stop("Only ", round(probe_cov * 100, 1), "% of probes in beta_mat have valid bead counts (threshold: 95%) — check manifest version or array type")');
-  p('  if (sample_cov < 0.95)');
-  p('    stop("Only ", round(sample_cov * 100, 1), "% of samples in beta_mat have valid bead counts (threshold: 95%) — check that the same samples appear in both")');
-  p('  message("Bead-count matrix coverage: ", round(probe_cov * 100, 1), "% probes, ",');
-  p('          round(sample_cov * 100, 1), "% samples with valid counts — OK")');
+  p('  # Require that ≥95% of the individual probe×sample cells in beta_mat have');
+  p('  # a non-NA bead count in bc. Using the total cells in beta_mat as the');
+  p('  # denominator means that probes/samples absent from bc entirely, or cells');
+  p('  # that are NA inside bc, all reduce coverage — a sparse bc cannot falsely');
+  p('  # pass just because every probe and sample appears at least once.');
+  p('  common_probes  <- intersect(rownames(beta_mat), rownames(bc))');
+  p('  common_samples <- intersect(colnames(beta_mat), colnames(bc))');
+  p('  n_valid  <- sum(!is.na(bc[common_probes, common_samples, drop = FALSE]))');
+  p('  n_total  <- nrow(beta_mat) * ncol(beta_mat)');
+  p('  cell_cov <- n_valid / n_total');
+  p('  if (cell_cov < 0.95)');
+  p('    stop("Only ", round(cell_cov * 100, 1), "% of probe\\u00d7sample bead counts are non-NA (threshold: 95%) — check manifest version or array type")');
+  p('  message("Bead-count cell coverage: ", round(cell_cov * 100, 1), "% of probe\\u00d7sample cells have valid counts — OK")');
   p('  row_in_bc <- rownames(beta_mat) %in% rownames(bc)');
   p('  col_in_bc <- colnames(beta_mat) %in% colnames(bc)');
   p('  bc_cell   <- matrix(NA_real_, nrow = nrow(beta_mat), ncol = ncol(beta_mat),');
@@ -1924,7 +1924,7 @@ function buildSigScript(gse,arr,fmt,sigFile,n,regions,aggFunc,betaLevel) {
     p('  failed    <- is.na(detP_num) | detP_num > detect_p_thresh');
     p('  beta_mat[failed] <- NA');
     p('  fail_frac <- rowMeans(is.na(beta_mat))');
-    p('  keep      <- fail_frac < probe_fail_max');
+    p('  keep      <- fail_frac <= probe_fail_max');
     p('  message("Keeping ", sum(keep), " / ", length(keep), " probes")');
     p('  beta_mat  <- beta_mat[keep, , drop = FALSE]');
     p('  qc_log <- c(qc_log,');
@@ -3008,6 +3008,6 @@ function showScript() {
   pointer-events: none;
   z-index: 9999;
   letter-spacing: 0.02em;
-">v24</div>
+">v25</div>
 </body>
 </html>
