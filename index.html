@@ -1033,6 +1033,10 @@ function buildIdatScript(gse,arr,n,regions,aggFunc,betaLevel) {
   p('# ── 5. Detection p-values & sample QC ─────────────────────────────────');
   p('message("Computing detection p-values...")');
   p('detP <- detectionP(rgSet)');
+  p('if (anyDuplicated(rownames(detP)))');
+  p('  stop("detP has duplicate probe IDs — resolve duplicates before proceeding")');
+  p('if (anyDuplicated(colnames(detP)))');
+  p('  stop("detP has duplicate sample IDs — resolve duplicates before proceeding")');
   p('');
   p('# Initialise QC log — this becomes the _qc_report.txt output');
   p('qc_log <- c(');
@@ -1139,7 +1143,8 @@ function buildIdatScript(gse,arr,n,regions,aggFunc,betaLevel) {
   p('# ── 7b. Bead count filter (IDAT only) ──────────────────────────────────');
   p('message("Applying bead count filter...")');
   p('bc_full <- NULL  # will hold full CpG×sample bead-count matrix for per-cell masking');
-  p('bc_ok   <- FALSE  # set TRUE only after probe-level filter completes without error');
+  p('bc_ok      <- FALSE      # set TRUE only after probe-level filter completes without error');
+  p('pre_bc_cov <- NA_real_  # pre-probe-filter bead-count cell coverage (set inside tryCatch)');
   p('tryCatch({');
   p('  # beadcount() removed in minfi >= 1.46; reconstruct per-CpG counts from NBeads + manifest');
   p('  bc <- if (exists("beadcount", envir = asNamespace("minfi"), inherits = FALSE)) {');
@@ -1166,12 +1171,21 @@ function buildIdatScript(gse,arr,n,regions,aggFunc,betaLevel) {
   p('  } else {');
   p('    stop("NBeads not available — IDAT files were loaded without extended=TRUE (older array format)")');
   p('  }');
+  p('  if (anyDuplicated(rownames(bc)))');
+  p('    stop("bead-count matrix has duplicate probe IDs — resolve duplicates before proceeding")');
+  p('  if (anyDuplicated(colnames(bc)))');
+  p('    stop("bead-count matrix has duplicate sample IDs — resolve duplicates before proceeding")');
   p('  fn_in_bc <- intersect(featureNames(grSet), rownames(bc))');
   p('  sn_in_bc <- intersect(sampleNames(grSet), colnames(bc))');
   p('  if (length(fn_in_bc) == 0 || length(sn_in_bc) == 0)');
   p('    stop("NBeads matrix has no probes/samples in common with grSet")');
   p('  bc_sub <- bc[fn_in_bc, sn_in_bc, drop = FALSE]');
-  p('  bc_fail_frac <- rowMeans(bc_sub < 3, na.rm = TRUE)');
+  p('  # Pre-filter coverage: fraction of all probe×sample cells (original grSet)');
+  p('  # that have a valid (non-NA) bead count. Probes/samples absent from bc count');
+  p('  # as missing, consistent with the post-filter coverage metric.');
+  p('  pre_bc_cov <- sum(!is.na(bc_sub)) /');
+  p('               (length(featureNames(grSet)) * length(sampleNames(grSet)))');
+  p('  bc_fail_frac <- rowMeans(is.na(bc_sub) | bc_sub < 3)');
   p('  bc_keep_names <- fn_in_bc[bc_fail_frac <= probe_fail_max]');
   p('  # Keep all probes not covered by NBeads; only filter those that were tested');
   p('  all_fn <- featureNames(grSet)');
@@ -1268,6 +1282,10 @@ function buildIdatScript(gse,arr,n,regions,aggFunc,betaLevel) {
   p('# ── 8. Extract beta values ─────────────────────────────────────────────');
   p('message("Extracting beta values...")');
   p('beta_mat <- getBeta(grSet)');
+  p('if (anyDuplicated(rownames(beta_mat)))');
+  p('  stop("beta_mat has duplicate probe IDs — resolve duplicates before proceeding")');
+  p('if (anyDuplicated(colnames(beta_mat)))');
+  p('  stop("beta_mat has duplicate sample IDs — resolve duplicates before proceeding")');
   p('');
   p('# ── Cell-level masking ─────────────────────────────────────────────────');
   p('# Three sources of unreliable individual measurements are masked here:');
@@ -1277,16 +1295,6 @@ function buildIdatScript(gse,arr,n,regions,aggFunc,betaLevel) {
   p('# All are set to NA; na.rm=TRUE in gene aggregation then excludes them.');
   p('');
   p('# ── (1 & 2) Detection p-value cell masking ─────────────────────────────');
-  p('# Duplicate-identifier guard: match() silently picks the first occurrence,');
-  p('# so duplicates in either matrix would select the wrong row or column.');
-  p('if (anyDuplicated(rownames(beta_mat)))');
-  p('  stop("beta_mat has duplicate probe IDs — resolve duplicates before proceeding")');
-  p('if (anyDuplicated(colnames(beta_mat)))');
-  p('  stop("beta_mat has duplicate sample IDs — resolve duplicates before proceeding")');
-  p('if (anyDuplicated(rownames(detP)))');
-  p('  stop("detP has duplicate probe IDs — resolve duplicates before proceeding")');
-  p('if (anyDuplicated(colnames(detP)))');
-  p('  stop("detP has duplicate sample IDs — resolve duplicates before proceeding")');
   p('# Defensive alignment: build an NA-initialised matrix first, then fill only');
   p('# positions where both probe and sample IDs are found in detP. Any mismatch');
   p('# triggers a warning rather than silently propagating an NA subscript index.');
@@ -1314,10 +1322,6 @@ function buildIdatScript(gse,arr,n,regions,aggFunc,betaLevel) {
   p('');
   p('# ── (3) Bead count cell masking ─────────────────────────────────────────');
   p('if (bc_ok) {');
-  p('  if (anyDuplicated(rownames(bc)))');
-  p('    stop("bead-count matrix has duplicate probe IDs — resolve duplicates before proceeding")');
-  p('  if (anyDuplicated(colnames(bc)))');
-  p('    stop("bead-count matrix has duplicate sample IDs — resolve duplicates before proceeding")');
   p('  # ── Coverage threshold ───────────────────────────────────────────────────');
   p('  # Require that ≥95% of the individual probe×sample cells in beta_mat have');
   p('  # a non-NA bead count in bc. Using the total cells in beta_mat as the');
@@ -1326,12 +1330,26 @@ function buildIdatScript(gse,arr,n,regions,aggFunc,betaLevel) {
   p('  # pass just because every probe and sample appears at least once.');
   p('  common_probes  <- intersect(rownames(beta_mat), rownames(bc))');
   p('  common_samples <- intersect(colnames(beta_mat), colnames(bc))');
-  p('  n_valid  <- sum(!is.na(bc[common_probes, common_samples, drop = FALSE]))');
+  p('  bc_sub_common  <- bc[common_probes, common_samples, drop = FALSE]');
+  p('  # Per-sample guard: stop if any sample has zero valid bead counts.');
+  p('  # Samples absent from bc entirely count as 0 (initialised below).');
+  p('  sample_n_valid <- setNames(integer(ncol(beta_mat)), colnames(beta_mat))');
+  p('  if (length(common_samples) > 0L)');
+  p('    sample_n_valid[common_samples] <- colSums(!is.na(bc_sub_common))');
+  p('  zero_cov_samples <- names(sample_n_valid)[sample_n_valid == 0L]');
+  p('  if (length(zero_cov_samples) > 0L)');
+  p('    stop("Sample(s) with no valid bead counts in bead-count matrix: ",');
+  p('         paste(zero_cov_samples, collapse = ", "))');
+  p('  n_valid  <- sum(!is.na(bc_sub_common))');
   p('  n_total  <- nrow(beta_mat) * ncol(beta_mat)');
   p('  cell_cov <- n_valid / n_total');
   p('  if (cell_cov < 0.95)');
   p('    stop("Only ", round(cell_cov * 100, 1), "% of probe\\u00d7sample bead counts are non-NA (threshold: 95%) — check manifest version or array type")');
   p('  message("Bead-count cell coverage: ", round(cell_cov * 100, 1), "% of probe\\u00d7sample cells have valid counts — OK")');
+  p('  qc_log <- c(qc_log,');
+  p('    paste0("  Bead-count cell coverage (pre-probe filter):  ",');
+  p('           if (is.na(pre_bc_cov)) "N/A" else paste0(round(pre_bc_cov * 100, 1), "%")),');
+  p('    paste0("  Bead-count cell coverage (post-probe filter): ", round(cell_cov * 100, 1), "%"))');
   p('  row_in_bc <- rownames(beta_mat) %in% rownames(bc)');
   p('  col_in_bc <- colnames(beta_mat) %in% colnames(bc)');
   p('  bc_cell   <- matrix(NA_real_, nrow = nrow(beta_mat), ncol = ncol(beta_mat),');
@@ -1829,6 +1847,10 @@ function buildSigScript(gse,arr,fmt,sigFile,n,regions,aggFunc,betaLevel) {
     p('probe_ids <- as.character(dt[[1]])');
     p('beta_mat  <- as.matrix(dt[, -1, with=FALSE])');
     p('rownames(beta_mat) <- probe_ids');
+    p('if (anyDuplicated(rownames(beta_mat)))');
+    p('  stop("beta_mat has duplicate probe IDs — resolve duplicates before proceeding")');
+    p('if (anyDuplicated(colnames(beta_mat)))');
+    p('  stop("beta_mat has duplicate sample IDs — resolve duplicates before proceeding")');
     p('detP_mat  <- NULL');
   } else {
     p('# ── 4. Read signal table (auto-detect columns) ───────────────────────────');
@@ -1886,15 +1908,14 @@ function buildSigScript(gse,arr,fmt,sigFile,n,regions,aggFunc,betaLevel) {
     p('beta_mat <- meth_num / (meth_num + unmeth_num + offset)');
     p('beta_mat[beta_mat < 0] <- 0');
     p('beta_mat[beta_mat > 1] <- 1');
-    p('message("Beta value range check: min=", round(min(beta_mat, na.rm=TRUE), 3),');
-    p('        " mean=", round(mean(beta_mat, na.rm=TRUE), 3),');
-    p('        " max=", round(max(beta_mat, na.rm=TRUE), 3))');
-    p('');
-    p('# ── Duplicate ID guards ──────────────────────────────────────────────────');
     p('if (anyDuplicated(rownames(beta_mat)))');
     p('  stop("beta_mat has duplicate probe IDs — resolve duplicates before proceeding")');
     p('if (anyDuplicated(colnames(beta_mat)))');
     p('  stop("beta_mat has duplicate sample IDs — resolve duplicates before proceeding")');
+    p('message("Beta value range check: min=", round(min(beta_mat, na.rm=TRUE), 3),');
+    p('        " mean=", round(mean(beta_mat, na.rm=TRUE), 3),');
+    p('        " max=", round(max(beta_mat, na.rm=TRUE), 3))');
+    p('');
     p('');
     p('# Initialise QC log — this becomes the _qc_report.txt output');
     p('qc_log <- c(');
@@ -3008,6 +3029,6 @@ function showScript() {
   pointer-events: none;
   z-index: 9999;
   letter-spacing: 0.02em;
-">v25</div>
+">v26</div>
 </body>
 </html>
