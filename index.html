@@ -1125,7 +1125,7 @@ function buildIdatScript(gse,arr,n,regions,aggFunc,betaLevel) {
   p('# ── 7. Filter low-quality probes ────────────────────────────────────────');
   p('dp <- detP[match(featureNames(grSet), rownames(detP)),');
   p('           match(sampleNames(grSet), colnames(detP)), drop = FALSE]');
-  p('fail_frac <- rowMeans(dp > detect_p_thresh, na.rm = TRUE)');
+  p('fail_frac <- rowMeans(is.na(dp) | dp > detect_p_thresh)');
   p('keep      <- fail_frac < probe_fail_max');
   p('message("Keeping ", sum(keep), " / ", length(keep), " probes after p-value filter")');
   p('grSet <- grSet[keep, ]');
@@ -1139,6 +1139,7 @@ function buildIdatScript(gse,arr,n,regions,aggFunc,betaLevel) {
   p('# ── 7b. Bead count filter (IDAT only) ──────────────────────────────────');
   p('message("Applying bead count filter...")');
   p('bc_full <- NULL  # will hold full CpG×sample bead-count matrix for per-cell masking');
+  p('bc_ok   <- FALSE  # set TRUE only after probe-level filter completes without error');
   p('tryCatch({');
   p('  # beadcount() removed in minfi >= 1.46; reconstruct per-CpG counts from NBeads + manifest');
   p('  bc <- if (exists("beadcount", envir = asNamespace("minfi"), inherits = FALSE)) {');
@@ -1181,6 +1182,7 @@ function buildIdatScript(gse,arr,n,regions,aggFunc,betaLevel) {
   p('    paste0("  Probes removed (bead count <3 in >", probe_fail_max*100,');
   p('           "% of samples): ", sum(!bc_keep)))');
   p('  grSet <- grSet[bc_keep, ]');
+  p('  bc_ok <- TRUE  # probe-level filter completed — bc is valid for cell-level masking');
   p('}, error = function(e) {');
   p('  message("Bead count filter skipped: ", conditionMessage(e))');
   p('  qc_log <<- c(qc_log, paste0("  Bead count filter: skipped — ", conditionMessage(e)))');
@@ -1311,25 +1313,25 @@ function buildIdatScript(gse,arr,n,regions,aggFunc,betaLevel) {
   p('  n_no_dp, " with no valid detP — set to NA"))');
   p('');
   p('# ── (3) Bead count cell masking ─────────────────────────────────────────');
-  p('if (exists("bc", inherits = FALSE) && !is.null(bc)) {');
+  p('if (bc_ok) {');
   p('  if (anyDuplicated(rownames(bc)))');
   p('    stop("bead-count matrix has duplicate probe IDs — resolve duplicates before proceeding")');
   p('  if (anyDuplicated(colnames(bc)))');
   p('    stop("bead-count matrix has duplicate sample IDs — resolve duplicates before proceeding")');
   p('  # ── Coverage threshold ───────────────────────────────────────────────────');
-  p('  # Require that ≥95% of probes and samples in beta_mat appear in bc.');
-  p('  # A lower match rate almost always signals a manifest or array-type mismatch');
-  p('  # that would silently over-mask the data.');
-  p('  probe_cov  <- mean(rownames(beta_mat) %in% rownames(bc))');
-  p('  sample_cov <- mean(colnames(beta_mat) %in% colnames(bc))');
+  p('  # Require that ≥95% of probes and samples in beta_mat appear in bc with');
+  p('  # at least one non-NA bead count. Rows/columns that are entirely NA are');
+  p('  # excluded from "valid" coverage so a sparse bc does not falsely pass.');
+  p('  bc_valid_probes  <- rownames(bc)[rowSums(!is.na(bc)) > 0L]');
+  p('  bc_valid_samples <- colnames(bc)[colSums(!is.na(bc)) > 0L]');
+  p('  probe_cov  <- mean(rownames(beta_mat) %in% bc_valid_probes)');
+  p('  sample_cov <- mean(colnames(beta_mat) %in% bc_valid_samples)');
   p('  if (probe_cov < 0.95)');
-  p('    stop("Only ", round(probe_cov * 100, 1), "% of probes in beta_mat found in bead-count matrix',
-    ' (threshold: 95%) — check manifest version or array type")');
+  p('    stop("Only ", round(probe_cov * 100, 1), "% of probes in beta_mat have valid bead counts (threshold: 95%) — check manifest version or array type")');
   p('  if (sample_cov < 0.95)');
-  p('    stop("Only ", round(sample_cov * 100, 1), "% of samples in beta_mat found in bead-count matrix',
-    ' (threshold: 95%) — check that the same samples appear in both")');
+  p('    stop("Only ", round(sample_cov * 100, 1), "% of samples in beta_mat have valid bead counts (threshold: 95%) — check that the same samples appear in both")');
   p('  message("Bead-count matrix coverage: ", round(probe_cov * 100, 1), "% probes, ",');
-  p('          round(sample_cov * 100, 1), "% samples — OK")');
+  p('          round(sample_cov * 100, 1), "% samples with valid counts — OK")');
   p('  row_in_bc <- rownames(beta_mat) %in% rownames(bc)');
   p('  col_in_bc <- colnames(beta_mat) %in% colnames(bc)');
   p('  bc_cell   <- matrix(NA_real_, nrow = nrow(beta_mat), ncol = ncol(beta_mat),');
@@ -1919,7 +1921,7 @@ function buildSigScript(gse,arr,fmt,sigFile,n,regions,aggFunc,betaLevel) {
     p('  detP_num <- suppressWarnings(apply(detP_mat, 2, as.numeric))');
     p('  rownames(detP_num) <- probe_ids');
     p('  n_before_detp <- nrow(beta_mat)');
-    p('  failed    <- detP_num > detect_p_thresh');
+    p('  failed    <- is.na(detP_num) | detP_num > detect_p_thresh');
     p('  beta_mat[failed] <- NA');
     p('  fail_frac <- rowMeans(is.na(beta_mat))');
     p('  keep      <- fail_frac < probe_fail_max');
