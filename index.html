@@ -1401,18 +1401,45 @@ function buildIdatScript(gse,arr,n,regions,aggFunc,betaLevel) {
   p('  # e.g. "GSM5000000_205869310047_R01C01" → strip that prefix.');
   p('  idat_base <- gsub("^GSM[0-9]+_", "", idat_base)');
   p('  # named vector: name = IDAT chip basename, value = GSM accession');
-  p('  base2gsm  <- setNames(names(all_urls), idat_base)');
-  p('  base2gsm  <- base2gsm[!duplicated(names(base2gsm))]');
+  p('  base2gsm       <- setNames(names(all_urls), idat_base)');
+  p('  dup_base_names <- unique(names(base2gsm)[duplicated(names(base2gsm))])');
+  p('  if (length(dup_base_names) > 0) {');
+  p('    # For each duplicated basename, check how many *distinct* GSMs it resolves to.');
+  p('    # Duplicate but identical entries are expected (Red + Grn IDAT files share a');
+  p('    # basename and both map to the same GSM). A basename that resolves to more');
+  p('    # than one distinct GSM indicates a corrupt or mis-matched supplementary-file');
+  p('    # table and cannot be resolved automatically.');
+  p('    conflicts <- dup_base_names[sapply(dup_base_names, function(b)');
+  p('      length(unique(base2gsm[names(base2gsm) == b])) > 1L)]');
+  p('    if (length(conflicts) > 0) {');
+  p('      conflict_msgs <- sapply(conflicts, function(b)');
+  p('        paste0("  ", b, " \\u2192 ",');
+  p('               paste(unique(base2gsm[names(base2gsm) == b]), collapse = ", ")))');
+  p('      stop("IDAT basename(s) map to multiple distinct GSM accessions:\\n",');
+  p('           paste(conflict_msgs, collapse = "\\n"))');
+  p('    }');
+  p('    # All duplicates resolve to the same GSM — safe to deduplicate.');
+  p('    base2gsm <- base2gsm[!duplicated(names(base2gsm))]');
+  p('  }');
   p('  m         <- match(colnames(beta_mat), names(base2gsm))');
   p('  renamed   <- !is.na(m)');
   p('  if (any(renamed)) {');
   p('    colnames(beta_mat)[renamed] <- base2gsm[m[renamed]]');
-  p('    message("Renamed ", sum(renamed), " of ", ncol(beta_mat),');
-  p('            " column(s): IDAT basename → GSM accession")');
+  p('    if (!all(renamed)) {');
+  p('      unmatched <- colnames(beta_mat)[!renamed]');
+  p('      stop(sum(!renamed), " IDAT basename(s) could not be matched to a GSM accession:\\n",');
+  p('           paste(unmatched, collapse = "\\n"),');
+  p('           "\\nCheck that supplementary_file_* URLs in pData cover all samples.")');
+  p('    }');
+  p('    if (anyDuplicated(colnames(beta_mat)))');
+  p('      stop("Renaming IDAT basenames to GSM accessions introduced duplicate column names.\\n",');
+  p('           "Two or more basenames resolved to the same GSM accession — check pData.")');
+  p('    message("Renamed all ", ncol(beta_mat), " column(s): IDAT basename \\u2192 GSM accession")');
   p('  } else {');
-  p('    message("WARNING: IDAT rename failed. ",');
-  p('            "beta_mat cols: ", paste(head(colnames(beta_mat), 2), collapse=", "),');
-  p('            " | basename map sample: ", paste(head(names(base2gsm), 2), collapse=", "))');
+  p('    stop("IDAT basename rename failed: no beta_mat column matched any entry in base2gsm.\\n",');
+  p('         "  beta_mat cols (first 3):   ", paste(head(colnames(beta_mat), 3), collapse = ", "), "\\n",');
+  p('         "  base2gsm names (first 3):  ", paste(head(names(base2gsm), 3), collapse = ", "), "\\n",');
+  p('         "Check that supplementary_file_* URLs in pData are IDAT files for this dataset.")');
   p('  }');
   p('} else {');
   p('  message("WARNING: No supplementary_file_* columns found in pData — ",');
@@ -1513,8 +1540,8 @@ function buildIdatScript(gse,arr,n,regions,aggFunc,betaLevel) {
   p('');
   p('# ── 9b. Write QC report ────────────────────────────────────────────────');
   p('qc_log <- c(qc_log, "--- Final data dimensions ---",');
-  p('  paste0("  Final samples: ", ncol(grSet)),');
-  p('  paste0("  Final probes:  ", nrow(grSet)),');
+  p('  paste0("  Final samples: ", ncol(beta_mat)),');
+  p('  paste0("  Final probes:  ", nrow(beta_mat)),');
   p('  "",');
   p('  "Notes:",');
   p('  "  Beta values computed from Funnorm/Quantile normalized intensities.",');
@@ -3029,6 +3056,6 @@ function showScript() {
   pointer-events: none;
   z-index: 9999;
   letter-spacing: 0.02em;
-">v26</div>
+">v27</div>
 </body>
 </html>
